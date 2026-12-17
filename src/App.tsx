@@ -672,7 +672,7 @@ export function App() {
         >
           {/* Left: Brand + Prominent Replace Image Action */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-            <img src="/mosaic.svg" width="28" height="28" alt="" draggable={false} className="shrink-0" />
+            <img src="./mosaic.svg" width="28" height="28" alt="" draggable={false} className="shrink-0" />
             <h1
               className={cn(
                 "shrink-0 text-[15px] font-semibold tracking-tight text-foreground",

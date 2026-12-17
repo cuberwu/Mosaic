@@ -2,6 +2,8 @@
 
 # Mosaic
 
+[打开 Mosaic](https://cuberwu.github.io/Mosaic/)
+
 Mosaic 是一款在浏览器里给图片打马赛克的工具。选取、拖入或粘贴图片后，即可涂抹、框选或处理全图。图片在本机处理，无需上传。
 
 ## 编辑与导出
@@ -35,3 +37,5 @@ pnpm dev
 ```
 
 运行 `pnpm typecheck` 检查类型。`pnpm build` 会先检查类型，再生成可静态部署的 `dist/`。用 `pnpm preview` 预览构建结果。
+
+推送到 `main` 后，GitHub Actions 会自动构建并将 `dist/` 发布到 GitHub Pages。
