@@ -140,8 +140,10 @@ export function App() {
   const [sourceCanvas, setSourceCanvas] = React.useState<HTMLCanvasElement | null>(null);
   const [maskCanvas, setMaskCanvas] = React.useState<HTMLCanvasElement | null>(null);
   const [mosaic, setMosaic] = React.useState<{
-    canvas: HTMLCanvasElement;
+    source: HTMLCanvasElement;
+    algorithm: MosaicAlgorithmId;
     params: MosaicParamsMap[MosaicAlgorithmId];
+    canvas: HTMLCanvasElement;
   } | null>(null);
   const [maskVersion, setMaskVersion] = React.useState(0);
 
@@ -307,6 +309,22 @@ export function App() {
     [pushMaskSnapshot],
   );
 
+  const renderMosaicCanvas = React.useCallback(
+    <K extends MosaicAlgorithmId>(
+      algo: K,
+      srcData: ImageData,
+      algoParams: MosaicParamsMap[K],
+    ) => {
+      const result = runMosaicAlgorithm(algo, srcData, algoParams);
+      const canvas = document.createElement("canvas");
+      canvas.width = result.width;
+      canvas.height = result.height;
+      canvas.getContext("2d")!.putImageData(result, 0, 0);
+      return canvas;
+    },
+    [],
+  );
+
   // Recompute pre-rendered mosaic buffer whenever source / algorithm / active params change
   const activeAlgoParams = params[algorithm];
   React.useEffect(() => {
@@ -314,16 +332,17 @@ export function App() {
     if (!srcData || !sourceCanvas) return;
 
     const rafId = window.requestAnimationFrame(() => {
-      const result = runMosaicAlgorithm(algorithm, srcData, activeAlgoParams);
-      const canvas = document.createElement("canvas");
-      canvas.width = result.width;
-      canvas.height = result.height;
-      canvas.getContext("2d")!.putImageData(result, 0, 0);
-      setMosaic({ canvas, params: activeAlgoParams });
+      const canvas = renderMosaicCanvas(algorithm, srcData, activeAlgoParams);
+      setMosaic({
+        source: sourceCanvas,
+        algorithm,
+        params: activeAlgoParams,
+        canvas,
+      });
     });
 
     return () => window.cancelAnimationFrame(rafId);
-  }, [algorithm, activeAlgoParams, sourceCanvas]);
+  }, [algorithm, activeAlgoParams, sourceCanvas, renderMosaicCanvas]);
 
   const handleUpdateParams = React.useCallback(
     <K extends MosaicAlgorithmId>(algo: K, patch: Partial<MosaicParamsMap[K]>) => {
@@ -430,15 +449,32 @@ export function App() {
     [loadSourceCanvas],
   );
 
-  // Keep the previous preview while rendering, but never export a stale effect.
-  const canExport = mosaic?.params === activeAlgoParams;
+  // Keep export/copy controls steady while dragging sliders; if clicked before the
+  // pending rAF finishes, compute the current mosaic synchronously so exports are never stale.
   const buildExportCanvas = () => {
-    if (!sourceCanvas || !mosaic || !canExport) return null;
+    if (!sourceCanvas) return null;
+    const isFresh =
+      mosaic !== null &&
+      mosaic.source === sourceCanvas &&
+      mosaic.algorithm === algorithm &&
+      mosaic.params === activeAlgoParams;
+    let effectCanvas = isFresh ? mosaic.canvas : null;
+    if (!effectCanvas) {
+      const srcData = sourceImageDataRef.current;
+      if (!srcData) return null;
+      effectCanvas = renderMosaicCanvas(algorithm, srcData, activeAlgoParams);
+      setMosaic({
+        source: sourceCanvas,
+        algorithm,
+        params: activeAlgoParams,
+        canvas: effectCanvas,
+      });
+    }
     const out = document.createElement("canvas");
     drawComposite(
       out,
       sourceCanvas,
-      mosaic.canvas,
+      effectCanvas,
       layer.applyMode === "full" ? null : maskCanvas,
       layer.opacity,
     );
@@ -546,6 +582,8 @@ export function App() {
     ALGORITHM_METAS.find((m) => m.id === algorithm) ?? ALGORITHM_METAS[0];
   const ActiveAlgoIcon = ALGO_ICONS[algorithm];
   const coreSummary = getCoreSummary(algorithm, params);
+  const canStraightLine = layer.applyMode === "brush" || layer.applyMode === "eraser";
+  const straightLineActive = straightLineLock && canStraightLine;
 
   const renderInspectorBody = () => (
     <>
@@ -898,7 +936,6 @@ export function App() {
                         variant="secondary"
                         size="icon-sm"
                         aria-label="复制结果图"
-                        disabled={!canExport}
                         onClick={handleCopyImage}
                         className="hidden sm:inline-flex"
                       />
@@ -915,7 +952,6 @@ export function App() {
                   size="sm"
                   onClick={handleDownloadPng}
                   aria-label="导出 PNG"
-                  disabled={!canExport}
                   className="gap-1.5 px-2.5 text-[12px]"
                 >
                   <Download size={14} strokeWidth={1.8} trigger="auto" className="size-3.5" />
@@ -1132,28 +1168,27 @@ export function App() {
                             : "bg-muted/45 text-muted-foreground",
                         )}
                       >
-                        <Icon size={14} strokeWidth={1.8} trigger="none" className="size-3.5" />
+                        <Icon size={14} strokeWidth={1.8} trigger="auto" className="size-3.5" />
                         <span>{meta.shortName}</span>
                       </button>
                     );
                   })}
                 </div>
 
-                <button
-                  type="button"
+                <Button
+                  variant={straightLineActive ? "default" : "secondary"}
+                  size="icon"
                   aria-label={straightLineLock ? "关闭直线绘制" : "开启直线绘制"}
-                  disabled={layer.applyMode !== "brush" && layer.applyMode !== "eraser"}
+                  aria-pressed={straightLineActive}
+                  disabled={!canStraightLine}
                   onClick={() => setStraightLineLock((v) => !v)}
                   className={cn(
-                    "tactile-press flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border/80 outline-none disabled:pointer-events-none disabled:opacity-35",
-                    straightLineLock &&
-                      (layer.applyMode === "brush" || layer.applyMode === "eraser")
-                      ? "glass-chosen text-foreground"
-                      : "bg-muted/60 text-muted-foreground",
+                    "shrink-0 disabled:opacity-35",
+                    !straightLineActive && "text-muted-foreground",
                   )}
                 >
-                  <Ruler size={14} strokeWidth={1.8} trigger="none" className="size-3.5" />
-                </button>
+                  <Ruler size={14} strokeWidth={1.8} trigger="auto" className="size-3.5" />
+                </Button>
 
                 <Button
                   variant={mobileSheetOpen ? "default" : "secondary"}
@@ -1161,7 +1196,7 @@ export function App() {
                   onClick={() => setMobileSheetOpen(true)}
                   className="h-8 min-w-[74px] shrink-0 justify-center gap-1.5 px-2.5 text-[12px]"
                 >
-                  <Sliders size={14} strokeWidth={1.8} trigger="none" className="size-3.5" />
+                  <Sliders size={14} strokeWidth={1.8} trigger="auto" className="size-3.5" />
                   <span className="font-mono text-[11px] tabular-nums">
                     {coreSummary}
                   </span>
@@ -1252,7 +1287,7 @@ export function App() {
                       aria-label="重置当前算法参数"
                       onClick={handleResetActiveParams}
                     >
-                      <RotateCcw size={14} strokeWidth={1.8} trigger="none" className="size-3.5" />
+                      <RotateCcw size={14} strokeWidth={1.8} trigger="auto" className="size-3.5" />
                     </Button>
                     <Button
                       variant="ghost"
@@ -1260,7 +1295,7 @@ export function App() {
                       aria-label="关闭参数面板"
                       onClick={() => setMobileSheetOpen(false)}
                     >
-                      <X size={16} strokeWidth={1.8} trigger="none" className="size-4" />
+                      <X size={16} strokeWidth={1.8} trigger="auto" className="size-4" />
                     </Button>
                   </div>
                 </div>
