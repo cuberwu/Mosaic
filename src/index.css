@@ -1,0 +1,275 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "./solid-glass.css";
+
+/* Custom design tokens following apple-design, emil-design-eng & mobile-native */
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+html,
+body,
+#root {
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Native touch ergonomics on interactive controls (never on body) */
+button,
+a,
+[role="button"],
+[data-slot="slider"] {
+  touch-action: manipulation;
+}
+
+button,
+[role="button"],
+.drag-handle {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Prevent iOS auto-zoom on form controls for touch pointers */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Tactile press feedback on all interactive buttons (emil-design-eng & apple-design) */
+[data-slot="button"],
+.tactile-press {
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+[data-slot="button"]:not(:disabled):active,
+.tactile-press:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Hover gating: prevent sticky hover on touch devices */
+@media (hover: hover) and (pointer: fine) {
+  .hover-lift:hover {
+    transform: translateY(-1px);
+  }
+}
+
+/* Canvas transparency checkerboard — restrained neutral solid-glass tone */
+.canvas-checkerboard {
+  background-image:
+    linear-gradient(45deg, oklch(0.5 0 0 / 8%) 25%, transparent 25%),
+    linear-gradient(-45deg, oklch(0.5 0 0 / 8%) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, oklch(0.5 0 0 / 8%) 75%),
+    linear-gradient(-45deg, transparent 75%, oklch(0.5 0 0 / 8%) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+/* Hold-to-reset asymmetric clip-path overlay (emil-design-eng) */
+.hold-overlay {
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 180ms var(--ease-out);
+}
+
+.hold-trigger[data-holding="true"] .hold-overlay {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 950ms linear;
+}
+
+/* Interruptible collapsible advanced parameters (animate/RECIPES.md + interrupt-ui) */
+.advanced-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.advanced-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.advanced-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Landing dropzone hover polish (gated for fine pointers only) */
+@media (hover: hover) and (pointer: fine) {
+  .dropzone-card:hover {
+    transform: translateY(-2px);
+  }
+}
+
+/* Adaptive Photoshop-style brush cursor (difference blend + mid-gray safety ring) */
+.brush-cursor-halo {
+  transition: opacity 90ms ease;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.brush-cursor-diff {
+  mix-blend-mode: difference;
+  transition: opacity 90ms ease;
+}
+
+.brush-cursor-diff .brush-crosshair {
+  transition: transform 110ms var(--ease-out);
+}
+
+.brush-cursor-diff[data-active="true"] .brush-crosshair {
+  transform: scale(0.75);
+}
+
+/* Floating collapsible glass panels — anchored to their corner pills (animate/RECIPES.md Popover) */
+.side-panel-popover {
+  background-color: var(--popover);
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  transition:
+    transform 170ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+
+.side-panel-popover[data-side="left"] {
+  transform-origin: 28px 18px;
+}
+
+.side-panel-popover[data-side="right"] {
+  transform-origin: calc(100% - 28px) 18px;
+}
+
+.side-panel-popover[data-open="true"] {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  transition:
+    transform 220ms var(--ease-out),
+    opacity 190ms var(--ease-out);
+}
+
+/* Corner collapsed pill — sits at the exact origin the panel folds into and blooms from */
+.corner-pill-slot {
+  opacity: 0;
+  transform: scale(0.94);
+  pointer-events: none;
+  transition:
+    opacity 100ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.corner-pill-slot[data-side="left"] {
+  transform-origin: top left;
+}
+
+.corner-pill-slot[data-side="right"] {
+  transform-origin: top right;
+}
+
+.corner-pill-slot[data-visible="true"] {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  transition:
+    opacity 150ms var(--ease-out) 60ms,
+    transform 160ms var(--ease-out) 60ms;
+}
+
+.corner-pill-btn {
+  background-color: var(--popover);
+}
+
+/* Mobile bottom sheet drawer transitions (interruptible CSS transitions, popover thickness) */
+.mobile-sheet-backdrop {
+  transition: opacity 220ms var(--ease-out);
+}
+
+.mobile-sheet-panel {
+  background-color: var(--popover);
+  transition: transform 300ms var(--ease-drawer);
+}
+
+/* Scrollbar styling + scroll containment for drawers & panels */
+.sg-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.sg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sg-scroll::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+/* Hide horizontal scrollbar on compact touch strips */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Tabular numbers for crisp numeric readouts */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reduced motion: collapse choreography into gentle opacity cross-fade */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 120ms !important;
+    transition-delay: 0ms !important;
+    animation-duration: 120ms !important;
+  }
+  .side-panel-popover,
+  .corner-pill-slot {
+    transform: none !important;
+  }
+  [data-slot="button"]:active,
+  .tactile-press:active,
+  .hover-lift:hover,
+  .dropzone-card:hover {
+    transform: none !important;
+  }
+}
