@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Maximize, Minus, Plus, SquareSplitHorizontal, Upload } from "kubai-icons-react/line";
 import { cn } from "@/lib/utils";
+import { CanvasGesture, pinchTransform } from "@/lib/touchGesture";
 import { Button } from "@/components/ui/button";
 import { drawComposite } from "@/engine/composite";
 import type { ApplyMode } from "@/engine/types";
@@ -14,12 +15,9 @@ interface DragShape {
 }
 
 interface PinchState {
-  startDist: number;
-  startZoom: number;
-  startMidX: number;
-  startMidY: number;
-  startPanX: number;
-  startPanY: number;
+  zoom: number;
+  pan: { x: number; y: number };
+  center: { x: number; y: number };
 }
 
 interface CanvasWorkspaceProps {
@@ -120,7 +118,7 @@ export function CanvasWorkspace({
   const shapeStartRef = React.useRef<{ x: number; y: number } | null>(null);
   const dragShapeRef = React.useRef<DragShape | null>(null);
   const splitDraggingRef = React.useRef(false);
-  const activePointersRef = React.useRef<Map<number, { x: number; y: number }>>(new Map());
+  const [gesture] = React.useState(() => new CanvasGesture());
   const pinchStateRef = React.useRef<PinchState | null>(null);
 
   const imgWidth = sourceCanvas?.width ?? 0;
@@ -466,15 +464,11 @@ export function CanvasWorkspace({
     renderComposite();
   };
 
-  const startPinchIfTwoPointers = () => {
-    if (activePointersRef.current.size !== 2) return;
-    const pts = Array.from(activePointersRef.current.values());
-    const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-    const midX = (pts[0].x + pts[1].x) / 2;
-    const midY = (pts[0].y + pts[1].y) / 2;
-
+  const startPinch = () => {
+    const frame = stageFrameRef.current?.getBoundingClientRect();
+    if (!frame) return;
     clearHoldSnapTimer();
-    // The first finger starts a provisional stroke until a second finger joins.
+    // Only a confirmed pinch may remove the provisional dab.
     if (isPaintingRef.current && maskCanvas && preStrokeMaskRef.current) {
       const ctx = maskCanvas.getContext("2d")!;
       ctx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
@@ -494,40 +488,33 @@ export function CanvasWorkspace({
     syncMarqueeDom();
 
     pinchStateRef.current = {
-      startDist: dist,
-      startZoom: zoomRef.current,
-      startMidX: midX,
-      startMidY: midY,
-      startPanX: panRef.current.x,
-      startPanY: panRef.current.y,
+      zoom: zoomRef.current,
+      pan: panRef.current,
+      center: { x: frame.left + frame.width / 2, y: frame.top + frame.height / 2 },
     };
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") {
+    const touch = e.pointerType === "touch";
+    const pan = e.button === 1 || spacePressed ||
+      (applyMode === "full" && (touch || e.button === 0));
+    if (!touch && !pan && e.button !== 0) return;
+
+    const active = isPaintingRef.current ? "paint"
+      : shapeStartRef.current ? "shape"
+      : panStartRef.current ? "pan" : "none";
+    const action = gesture.down(e, active);
+    if (action === "ignore") return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (touch) {
       lastCursorRef.current = null;
       syncCursorDom();
-      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      e.currentTarget.setPointerCapture(e.pointerId);
-
-      if (activePointersRef.current.size === 2) {
-        startPinchIfTwoPointers();
-        return;
-      }
-      if (activePointersRef.current.size > 2) {
-        return;
-      }
     }
+    if (action === "pinch") startPinch();
+    if (action !== "primary") return;
 
-    if (
-      e.button === 1 ||
-      spacePressed ||
-      (applyMode === "full" && (e.pointerType === "touch" || e.button === 0))
-    ) {
+    if (pan) {
       e.preventDefault();
-      if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }
       setIsPanning(true);
       panStartRef.current = {
         px: e.clientX,
@@ -538,21 +525,10 @@ export function CanvasWorkspace({
       return;
     }
 
-    if (
-      (e.pointerType !== "touch" && e.button !== 0) ||
-      !sourceCanvas ||
-      !maskCanvas ||
-      applyMode === "full"
-    ) {
-      return;
-    }
+    if (!sourceCanvas || !maskCanvas || applyMode === "full") return;
 
     const pt = clientToImage(e.clientX, e.clientY, false);
     if (!pt) return;
-
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    }
 
     if (applyMode === "brush" || applyMode === "eraser") {
       clearHoldSnapTimer();
@@ -598,25 +574,20 @@ export function CanvasWorkspace({
         };
         syncCursorDom();
       }
-    } else if (activePointersRef.current.has(e.pointerId)) {
-      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (activePointersRef.current.size === 2 && pinchStateRef.current) {
-        const pts = Array.from(activePointersRef.current.values());
-        const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-        const midX = (pts[0].x + pts[1].x) / 2;
-        const midY = (pts[0].y + pts[1].y) / 2;
-        const ps = pinchStateRef.current;
+    }
 
-        zoomRef.current = Number(
-          Math.min(4, Math.max(0.15, ps.startZoom * (dist / ps.startDist))).toFixed(3),
-        );
-        panRef.current = {
-          x: ps.startPanX + (midX - ps.startMidX),
-          y: ps.startPanY + (midY - ps.startMidY),
-        };
-        syncStageTransformDom();
-        return;
-      }
+    const action = gesture.move(e);
+    if (action === "ignore") return;
+    if (action === "pinch") {
+      if (!pinchStateRef.current) startPinch();
+      const pinch = gesture.pinch;
+      const view = pinchStateRef.current;
+      if (!pinch || !view) return;
+      const next = pinchTransform(pinch.start, pinch.current, view);
+      zoomRef.current = next.zoom;
+      panRef.current = next.pan;
+      syncStageTransformDom();
+      return;
     }
 
     if (panStartRef.current) {
@@ -722,16 +693,10 @@ export function CanvasWorkspace({
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-
-    if (e.pointerType === "touch") {
-      activePointersRef.current.delete(e.pointerId);
-      if (activePointersRef.current.size < 2) {
-        pinchStateRef.current = null;
-      }
-    }
+    // Up/cancel implicitly releases capture. A subsequent lostcapture is harmless.
+    const action = gesture.end(e.pointerId);
+    if (action === "pinch") pinchStateRef.current = null;
+    if (action !== "primary") return;
 
     if (panStartRef.current) {
       setIsPanning(false);
@@ -846,6 +811,9 @@ export function CanvasWorkspace({
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
+      onLostPointerCapture={(e) => {
+        if (e.target === e.currentTarget) handleStagePointerUp(e);
+      }}
       onPointerLeave={() => {
         lastCursorRef.current = null;
         syncCursorDom();
