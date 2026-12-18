@@ -1,11 +1,15 @@
-export const PROVISIONAL_PINCH_WINDOW_MS = 220;
+export const PROVISIONAL_PINCH_WINDOW_MS = 450;
 export const PROVISIONAL_PINCH_MAX_TRAVEL_PX = 14;
+const REST_SLOP_PX = 4;
+const PINCH_SLOP_PX = 6;
+// Moves from the same two-finger motion can arrive in separate pointer events.
+const MOVE_SKEW_MS = 50;
 
 export interface ActiveTouchGestureCheck {
   activeGesture: "none" | "pan" | "paint" | "shape";
   activePointerIsTouch: boolean;
   elapsedMs: number;
-  clientTravelPx: number;
+  maxExcursionPx: number;
 }
 
 /**
@@ -27,13 +31,12 @@ export function canPairForPinch(
   if (!state.activePointerIsTouch) {
     return false;
   }
-  return (
+  // Holding a finger still is not a stroke. Let it anchor a pinch indefinitely.
+  return state.maxExcursionPx <= REST_SLOP_PX || (
     state.elapsedMs <= PROVISIONAL_PINCH_WINDOW_MS &&
-    state.clientTravelPx <= PROVISIONAL_PINCH_MAX_TRAVEL_PX
+    state.maxExcursionPx <= PROVISIONAL_PINCH_MAX_TRAVEL_PX
   );
 }
-
-const PINCH_SLOP_PX = 6;
 
 type Point = { x: number; y: number };
 type Contact = Point & { id: number };
@@ -52,7 +55,8 @@ type Pair = {
   second: Contact;
   origin: Point;
   start: Span;
-  joinedAt: number;
+  eitherFinger: boolean;
+  deadline: number;
   confirmed: boolean;
 };
 
@@ -62,8 +66,18 @@ export class CanvasGesture {
   private first: Contact | null = null;
   private firstIsTouch = false;
   private startedAt = 0;
-  private travel = 0;
+  private origin: Point = { x: 0, y: 0 };
+  private maxExcursion = 0;
+  private paired = false;
   private pair: Pair | null = null;
+
+  get restingTouch() {
+    return this.firstIsTouch && this.maxExcursion <= REST_SLOP_PX;
+  }
+
+  get singleTouchTap() {
+    return this.firstIsTouch && !this.paired;
+  }
 
   down(e: PointerSample, activeGesture: ActiveTouchGestureCheck["activeGesture"]) {
     const point = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -71,7 +85,9 @@ export class CanvasGesture {
       this.first = point;
       this.firstIsTouch = e.pointerType === "touch";
       this.startedAt = e.timeStamp;
-      this.travel = 0;
+      this.origin = { ...point };
+      this.maxExcursion = 0;
+      this.paired = false;
       return "primary";
     }
 
@@ -80,15 +96,17 @@ export class CanvasGesture {
       activeGesture,
       activePointerIsTouch: this.firstIsTouch,
       elapsedMs: e.timeStamp - this.startedAt,
-      clientTravelPx: this.travel,
+      maxExcursionPx: this.maxExcursion,
     })) return "ignore";
 
     const confirmed = activeGesture === "none" || activeGesture === "pan";
+    this.paired = true;
     this.pair = {
       second: point,
       origin: { ...point },
       start: measure(this.first, point),
-      joinedAt: e.timeStamp,
+      eitherFinger: this.restingTouch,
+      deadline: e.timeStamp + PROVISIONAL_PINCH_WINDOW_MS,
       confirmed,
     };
     return confirmed ? "pinch" : "pending";
@@ -102,23 +120,30 @@ export class CanvasGesture {
     const point = primary ? first : pair?.second;
     if (!point || point.id !== e.pointerId) return "ignore";
     if (primary && this.firstIsTouch && !pair?.confirmed) {
-      this.travel += Math.hypot(e.clientX - point.x, e.clientY - point.y);
+      // Use peak displacement, not accumulated sensor jitter. Returning to the
+      // starting point after drawing a loop must not make the stroke provisional.
+      this.maxExcursion = Math.max(this.maxExcursion,
+        Math.hypot(e.clientX - this.origin.x, e.clientY - this.origin.y));
     }
     point.x = e.clientX;
     point.y = e.clientY;
     if (!pair) return "primary";
     if (pair.confirmed) return "pinch";
 
-    // The drawing finger keeps painting while the other finger is stationary.
-    // Once drawing wins, a late movement of the resting hand cannot undo it.
-    if (this.travel > PROVISIONAL_PINCH_MAX_TRAVEL_PX ||
-        e.timeStamp - pair.joinedAt > PROVISIONAL_PINCH_WINDOW_MS) {
-      this.pair = null;
-      return primary ? "primary" : "ignore";
+    // If drawing already began, require evidence from the joining contact.
+    // Otherwise either finger can stay fixed, even after a long pause.
+    if (!pair.eitherFinger) {
+      if (e.timeStamp > pair.deadline) {
+        this.pair = null;
+        return primary ? "primary" : "ignore";
+      }
+      if (this.maxExcursion > PROVISIONAL_PINCH_MAX_TRAVEL_PX) {
+        pair.deadline = Math.min(pair.deadline, e.timeStamp + MOVE_SKEW_MS);
+      }
     }
 
     const { second, origin, start } = pair;
-    if (Math.hypot(second.x - origin.x, second.y - origin.y) >= PINCH_SLOP_PX) {
+    if (pair.eitherFinger || Math.hypot(second.x - origin.x, second.y - origin.y) >= PINCH_SLOP_PX) {
       const current = measure(first, second);
       if (Math.abs(current.distance - start.distance) >= PINCH_SLOP_PX ||
           Math.hypot(current.x - start.x, current.y - start.y) >= PINCH_SLOP_PX) {
@@ -126,7 +151,7 @@ export class CanvasGesture {
         return "pinch";
       }
     }
-    return primary ? "primary" : "ignore";
+    return primary && !pair.eitherFinger ? "primary" : "ignore";
   }
 
   end(id: number) {

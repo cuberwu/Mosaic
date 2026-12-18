@@ -468,8 +468,9 @@ export function CanvasWorkspace({
     const frame = stageFrameRef.current?.getBoundingClientRect();
     if (!frame) return;
     clearHoldSnapTimer();
-    // Only a confirmed pinch may remove the provisional dab.
-    if (isPaintingRef.current && maskCanvas && preStrokeMaskRef.current) {
+    // A resting first finger hasn't written anything. Its snapshot may still
+    // belong to the previous stroke, so only restore after actual painting.
+    if (isPaintingRef.current && lastImgPtRef.current && maskCanvas && preStrokeMaskRef.current) {
       const ctx = maskCanvas.getContext("2d")!;
       ctx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
       ctx.drawImage(preStrokeMaskRef.current, 0, 0);
@@ -532,9 +533,9 @@ export function CanvasWorkspace({
 
     if (applyMode === "brush" || applyMode === "eraser") {
       clearHoldSnapTimer();
-      capturePreStrokeMask();
       isPaintingRef.current = true;
       strokeStartPtRef.current = pt;
+      lastImgPtRef.current = null;
       strokeMaxDistRef.current = 0;
       holdLastMovePtRef.current = pt;
       shiftAxisRef.current = null;
@@ -542,6 +543,10 @@ export function CanvasWorkspace({
       liveStraightModeRef.current = straightLineLock && !e.shiftKey;
       setStraightSnapActive(liveStraightModeRef.current);
 
+      // Don't flash a dot or copy a full mask while waiting for the other
+      // finger. A single tap paints on release, a drag starts at the down point.
+      if (touch && !e.shiftKey) return;
+      capturePreStrokeMask();
       const mCtx = maskCanvas.getContext("2d");
       if (mCtx) {
         // Photoshop Mode A: Click start → Shift + Click end connects a straight line at any angle
@@ -601,9 +606,14 @@ export function CanvasWorkspace({
       return;
     }
 
-    if (isPaintingRef.current && maskCanvas && lastImgPtRef.current) {
+    if (isPaintingRef.current && maskCanvas && strokeStartPtRef.current) {
       const rawPt = clientToImage(e.clientX, e.clientY);
       if (!rawPt) return;
+      if (!lastImgPtRef.current) {
+        if (gesture.restingTouch) return;
+        capturePreStrokeMask();
+        lastImgPtRef.current = strokeStartPtRef.current;
+      }
 
       // Mobile Ruler Lock or Draw-and-Hold snapped live straight line
       if (liveStraightModeRef.current) {
@@ -694,6 +704,8 @@ export function CanvasWorkspace({
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     // Up/cancel implicitly releases capture. A subsequent lostcapture is harmless.
+    const singleTouch = e.type === "pointerup" && gesture.singleTouchTap;
+    const restingTouch = gesture.restingTouch;
     const action = gesture.end(e.pointerId);
     if (action === "pinch") pinchStateRef.current = null;
     if (action !== "primary") return;
@@ -706,9 +718,21 @@ export function CanvasWorkspace({
 
     if (isPaintingRef.current) {
       clearHoldSnapTimer();
-      if (lastImgPtRef.current) {
-        lastStrokeEndRef.current = lastImgPtRef.current;
+      const start = strokeStartPtRef.current;
+      if (!lastImgPtRef.current && singleTouch && maskCanvas && start) {
+        const ctx = maskCanvas.getContext("2d")!;
+        // A few screen pixels can cover many image pixels when zoomed out.
+        const pt = clientToImage(e.clientX, e.clientY) ?? start;
+        if (pt.x === start.x && pt.y === start.y) {
+          paintDab(ctx, start.x, start.y);
+        } else {
+          paintSegment(ctx, start, pt);
+        }
+        lastImgPtRef.current = pt;
+        renderComposite();
       }
+      const end = lastImgPtRef.current;
+      if (end) lastStrokeEndRef.current = end;
       isPaintingRef.current = false;
       liveStraightModeRef.current = false;
       shiftAxisRef.current = null;
@@ -716,7 +740,7 @@ export function CanvasWorkspace({
       setStraightSnapActive(false);
       lastImgPtRef.current = null;
       syncCursorDom();
-      onStrokeCommit();
+      if (end) onStrokeCommit();
       return;
     }
 
@@ -725,7 +749,7 @@ export function CanvasWorkspace({
       shapeStartRef.current = null;
       dragShapeRef.current = null;
       syncMarqueeDom();
-      commitShapeToMask(finished);
+      if (!restingTouch || singleTouch) commitShapeToMask(finished);
     }
   };
 

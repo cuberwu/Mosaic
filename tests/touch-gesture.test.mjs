@@ -14,7 +14,7 @@ test("second touch is eligible for pinch confirmation while first touch is still
       activeGesture: "paint",
       activePointerIsTouch: true,
       elapsedMs: 60,
-      clientTravelPx: 4,
+      maxExcursionPx: 4,
     }),
     true,
   );
@@ -23,7 +23,7 @@ test("second touch is eligible for pinch confirmation while first touch is still
       activeGesture: "shape",
       activePointerIsTouch: true,
       elapsedMs: PROVISIONAL_PINCH_WINDOW_MS,
-      clientTravelPx: PROVISIONAL_PINCH_MAX_TRAVEL_PX,
+      maxExcursionPx: PROVISIONAL_PINCH_MAX_TRAVEL_PX,
     }),
     true,
   );
@@ -35,7 +35,7 @@ test("accidental second finger tap is ignored once first finger has moved while 
       activeGesture: "paint",
       activePointerIsTouch: true,
       elapsedMs: 80,
-      clientTravelPx: PROVISIONAL_PINCH_MAX_TRAVEL_PX + 1,
+      maxExcursionPx: PROVISIONAL_PINCH_MAX_TRAVEL_PX + 1,
     }),
     false,
   );
@@ -44,7 +44,7 @@ test("accidental second finger tap is ignored once first finger has moved while 
       activeGesture: "shape",
       activePointerIsTouch: true,
       elapsedMs: 120,
-      clientTravelPx: 30,
+      maxExcursionPx: 30,
     }),
     false,
   );
@@ -56,7 +56,7 @@ test("accidental second finger tap is ignored once first finger has been paintin
       activeGesture: "paint",
       activePointerIsTouch: true,
       elapsedMs: PROVISIONAL_PINCH_WINDOW_MS + 1,
-      clientTravelPx: 2,
+      maxExcursionPx: 8,
     }),
     false,
   );
@@ -68,7 +68,7 @@ test("palm touch never interrupts an active non-touch (pen/mouse) stroke", () =>
       activeGesture: "paint",
       activePointerIsTouch: false,
       elapsedMs: 10,
-      clientTravelPx: 0,
+      maxExcursionPx: 0,
     }),
     false,
   );
@@ -80,7 +80,7 @@ test("background touch and single-finger pan always allow transitioning into pin
       activeGesture: "none",
       activePointerIsTouch: false,
       elapsedMs: 2000,
-      clientTravelPx: 500,
+      maxExcursionPx: 500,
     }),
     true,
   );
@@ -89,7 +89,7 @@ test("background touch and single-finger pan always allow transitioning into pin
       activeGesture: "pan",
       activePointerIsTouch: true,
       elapsedMs: 2000,
-      clientTravelPx: 500,
+      maxExcursionPx: 500,
     }),
     true,
   );
@@ -103,10 +103,10 @@ for (const tool of ["paint", "shape"]) {
   test(tool + " keeps a short stroke through a second tap, jitter and duplicate release", () => {
     const g = new CanvasGesture();
     assert.equal(g.down(point(1, 50, 0), "none"), "primary");
-    assert.equal(g.move(point(1, 53, 10)), "primary");
+    assert.equal(g.move(point(1, 55, 10)), "primary");
     assert.equal(g.down(point(2, 120, 40), tool), "pending");
     assert.equal(g.move(point(2, 122, 45)), "ignore");
-    assert.equal(g.move(point(1, 58, 48)), "primary");
+    assert.equal(g.move(point(1, 60, 48)), "primary");
     assert.equal(g.end(2), "ignore");
     assert.equal(g.end(2), "ignore"); // lostpointercapture following pointercancel
     assert.equal(g.pinch, null);
@@ -131,16 +131,81 @@ test("a resting touch cannot steal the next stroke when the owner lifts first", 
   }
 });
 
-test("continued drawing or a long rest rules out a late pinch", () => {
-  for (const [x, time] of [[30, 60], [2, 500]]) {
+test("continued drawing or a long rest during a stroke rules out a late pinch", () => {
+  for (const [x, time] of [[30, 60], [8, 500]]) {
     const g = new CanvasGesture();
     g.down(point(1, 0, 0), "none");
+    g.move(point(1, 6, 10));
     g.down(point(2, 100, 30), "paint");
     assert.equal(g.move(point(1, x, time)), "primary");
-    assert.equal(g.move(point(2, 180, time + 1)), "ignore");
+    assert.equal(g.move(point(2, 180, time + 100)), "ignore");
     assert.equal(g.pinch, null);
     assert.equal(g.end(1), "primary");
   }
+});
+
+test("a delayed second finger can join a stationary first finger despite jitter", () => {
+  const g = new CanvasGesture();
+  g.down(point(1, 50, 0), "none");
+  for (let i = 1; i <= 80; i++) {
+    g.move(point(1, i % 2 ? 48 : 52, i * 10));
+    assert.equal(g.restingTouch, true);
+  }
+  assert.equal(g.down(point(2, 152, 1200), "paint"), "pending");
+  assert.equal(g.move(point(2, 172, 2300)), "pinch");
+  assert.equal(g.pinch.start.distance, 100);
+  assert.equal(g.pinch.current.distance, 120);
+});
+
+test("either finger can move first, with the other acting as a fixed anchor", () => {
+  for (const delay of [10, 240, 1000]) {
+    for (const id of [1, 2]) {
+      for (const direction of [-1, 1]) {
+        const g = new CanvasGesture();
+        g.down(point(1, 50, 0), "none");
+        g.down(point(2, 150, delay), "paint");
+        assert.equal(g.move(point(id, id === 1 ? 52 : 152, delay + 5)), "ignore");
+        const x = id === 1 ? 50 - direction * 30 : 150 + direction * 30;
+        assert.equal(g.move(point(id, x, delay + 20)), "pinch");
+        assert.equal(g.pinch.current.distance, 100 + direction * 30);
+        assert.equal(g.end(id), "pinch");
+        assert.equal(g.singleTouchTap, false);
+      }
+    }
+  }
+});
+
+test("a fast pinch survives staggered move events after a small initial drag", () => {
+  const g = new CanvasGesture();
+  g.down(point(1, 50, 0), "none");
+  g.move(point(1, 43, 200));
+  assert.equal(g.down(point(2, 143, 300), "paint"), "pending");
+  assert.equal(g.move(point(1, 20, 320)), "primary");
+  assert.equal(g.move(point(2, 165, 336)), "pinch");
+  assert.equal(g.pinch.current.distance, 145);
+});
+
+test("a loop returning to the down point is still an established stroke", () => {
+  const g = new CanvasGesture();
+  g.down(point(1, 50, 0), "none");
+  g.move(point(1, 80, 20));
+  g.move(point(1, 50, 40));
+  assert.equal(g.restingTouch, false);
+  assert.equal(g.down(point(2, 150, 70), "paint"), "ignore");
+  assert.equal(g.move(point(2, 200, 100)), "ignore");
+  assert.equal(g.end(1), "primary");
+});
+
+test("only single taps qualify for a dab, even if the second finger lifts first", () => {
+  const g = new CanvasGesture();
+  g.down(point(1, 20, 0), "none");
+  assert.equal(g.singleTouchTap, true);
+  g.down(point(2, 150, 340), "paint");
+  g.end(2);
+  assert.equal(g.singleTouchTap, false);
+  g.end(1);
+  g.down(point(3, 20, 420), "none");
+  assert.equal(g.singleTouchTap, true);
 });
 
 test("pinch keeps its original span, ignores a third finger and allows rejoining", () => {
@@ -166,7 +231,7 @@ test("two fingers panning together confirm without changing zoom", () => {
   const g = new CanvasGesture();
   g.down(point(1, 0, 0), "none");
   g.down(point(2, 100, 10), "shape");
-  assert.equal(g.move(point(1, 0, 20, 108)), "primary");
+  assert.equal(g.move(point(1, 0, 20, 108)), "ignore");
   assert.equal(g.move(point(2, 100, 22, 108)), "pinch");
   const { start, current } = g.pinch;
   assert.deepEqual(pinchTransform(start, current, {
