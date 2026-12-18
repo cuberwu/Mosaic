@@ -47,6 +47,7 @@ import {
 import { CanvasWorkspace } from "@/components/CanvasWorkspace";
 import { drawComposite } from "@/engine/composite";
 import { runMosaicAlgorithm } from "@/engine/algorithms";
+import { MosaicScheduler } from "@/engine/MosaicScheduler";
 import {
   ALGORITHM_METAS,
   DEFAULT_LAYER_PARAMS,
@@ -56,6 +57,14 @@ import {
   type MosaicAlgorithmId,
   type MosaicParamsMap,
 } from "@/engine/types";
+
+interface MosaicCacheEntry {
+  source: HTMLCanvasElement;
+  algorithm: MosaicAlgorithmId;
+  params: MosaicParamsMap[MosaicAlgorithmId];
+  canvas: HTMLCanvasElement;
+  version: number;
+}
 
 const MAX_WORKING_DIM = 1920;
 const MAX_HISTORY = 25;
@@ -139,12 +148,7 @@ export function App() {
 
   const [sourceCanvas, setSourceCanvas] = React.useState<HTMLCanvasElement | null>(null);
   const [maskCanvas, setMaskCanvas] = React.useState<HTMLCanvasElement | null>(null);
-  const [mosaic, setMosaic] = React.useState<{
-    source: HTMLCanvasElement;
-    algorithm: MosaicAlgorithmId;
-    params: MosaicParamsMap[MosaicAlgorithmId];
-    canvas: HTMLCanvasElement;
-  } | null>(null);
+  const [mosaic, setMosaic] = React.useState<MosaicCacheEntry | null>(null);
   const [maskVersion, setMaskVersion] = React.useState(0);
 
   const [compareSplit, setCompareSplit] = React.useState(false);
@@ -176,6 +180,11 @@ export function App() {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const loadIdRef = React.useRef(0);
   const sourceImageDataRef = React.useRef<ImageData | null>(null);
+
+  const schedulerRef = React.useRef<MosaicScheduler | null>(null);
+  const mosaicVersionRef = React.useRef(0);
+  const mosaicCacheRef = React.useRef<Map<MosaicAlgorithmId, MosaicCacheEntry>>(new Map());
+  const activeAlgorithmRef = React.useRef(algorithm);
 
   const handleSheetDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (sheetDragRef.current) return; // multi-touch protection
@@ -279,16 +288,67 @@ export function App() {
     [syncHistoryMeta],
   );
 
+  const writeImageDataToCache = React.useCallback(
+    (
+      algo: MosaicAlgorithmId,
+      source: HTMLCanvasElement,
+      algoParams: MosaicParamsMap[MosaicAlgorithmId],
+      imageData: ImageData,
+    ): MosaicCacheEntry => {
+      const existing = mosaicCacheRef.current.get(algo);
+      const canvas = existing?.canvas ?? document.createElement("canvas");
+      if (canvas.width !== imageData.width || canvas.height !== imageData.height) {
+        canvas.width = imageData.width;
+        canvas.height = imageData.height;
+      }
+      canvas.getContext("2d")!.putImageData(imageData, 0, 0);
+      const entry: MosaicCacheEntry = {
+        source,
+        algorithm: algo,
+        params: algoParams,
+        canvas,
+        version: ++mosaicVersionRef.current,
+      };
+      mosaicCacheRef.current.set(algo, entry);
+      return entry;
+    },
+    [],
+  );
+
+  const releaseMosaicCache = React.useCallback(() => {
+    for (const entry of mosaicCacheRef.current.values()) {
+      entry.canvas.width = 0;
+      entry.canvas.height = 0;
+    }
+    mosaicCacheRef.current.clear();
+  }, []);
+
+  React.useLayoutEffect(() => {
+    const src = sourceImageDataRef.current;
+    if (!sourceCanvas || !src) return;
+    const scheduler = new MosaicScheduler(
+      src,
+      (id, settings) => mosaicCacheRef.current.get(id)?.params === settings,
+      (id, settings, image) => {
+        const entry = writeImageDataToCache(id, sourceCanvas, settings, image);
+        if (id === activeAlgorithmRef.current) setMosaic(entry);
+      },
+      () => toast.error("马赛克渲染失败，请调整参数后重试"),
+    );
+    schedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      schedulerRef.current = null;
+      releaseMosaicCache();
+    };
+  }, [sourceCanvas, writeImageDataToCache, releaseMosaicCache]);
+
   // Preserve the user's current applyMode when loading images
   const loadSourceCanvas = React.useCallback(
     (normalized: HTMLCanvasElement) => {
       const srcCtx = normalized.getContext("2d")!;
-      sourceImageDataRef.current = srcCtx.getImageData(
-        0,
-        0,
-        normalized.width,
-        normalized.height,
-      );
+      const srcData = srcCtx.getImageData(0, 0, normalized.width, normalized.height);
+      sourceImageDataRef.current = srcData;
 
       const nextMask = document.createElement("canvas");
       nextMask.width = normalized.width;
@@ -309,40 +369,19 @@ export function App() {
     [pushMaskSnapshot],
   );
 
-  const renderMosaicCanvas = React.useCallback(
-    <K extends MosaicAlgorithmId>(
-      algo: K,
-      srcData: ImageData,
-      algoParams: MosaicParamsMap[K],
-    ) => {
-      const result = runMosaicAlgorithm(algo, srcData, algoParams);
-      const canvas = document.createElement("canvas");
-      canvas.width = result.width;
-      canvas.height = result.height;
-      canvas.getContext("2d")!.putImageData(result, 0, 0);
-      return canvas;
-    },
-    [],
-  );
-
-  // Recompute pre-rendered mosaic buffer whenever source / algorithm / active params change
   const activeAlgoParams = params[algorithm];
-  React.useEffect(() => {
-    const srcData = sourceImageDataRef.current;
-    if (!srcData || !sourceCanvas) return;
+  const selectAlgorithm = (id: MosaicAlgorithmId) => {
+    const cached = mosaicCacheRef.current.get(id);
+    if (cached?.source === sourceCanvas && cached?.params === params[id]) {
+      setMosaic(cached);
+    }
+    setAlgorithm(id);
+  };
 
-    const rafId = window.requestAnimationFrame(() => {
-      const canvas = renderMosaicCanvas(algorithm, srcData, activeAlgoParams);
-      setMosaic({
-        source: sourceCanvas,
-        algorithm,
-        params: activeAlgoParams,
-        canvas,
-      });
-    });
-
-    return () => window.cancelAnimationFrame(rafId);
-  }, [algorithm, activeAlgoParams, sourceCanvas, renderMosaicCanvas]);
+  React.useLayoutEffect(() => {
+    activeAlgorithmRef.current = algorithm;
+    schedulerRef.current?.select(algorithm, params);
+  }, [algorithm, params, sourceCanvas]);
 
   const handleUpdateParams = React.useCallback(
     <K extends MosaicAlgorithmId>(algo: K, patch: Partial<MosaicParamsMap[K]>) => {
@@ -450,25 +489,22 @@ export function App() {
   );
 
   // Keep export/copy controls steady while dragging sliders; if clicked before the
-  // pending rAF finishes, compute the current mosaic synchronously so exports are never stale.
+  // background worker finishes, compute the current mosaic synchronously so exports are never stale.
   const buildExportCanvas = () => {
     if (!sourceCanvas) return null;
+    const cached = mosaicCacheRef.current.get(algorithm);
     const isFresh =
-      mosaic !== null &&
-      mosaic.source === sourceCanvas &&
-      mosaic.algorithm === algorithm &&
-      mosaic.params === activeAlgoParams;
-    let effectCanvas = isFresh ? mosaic.canvas : null;
+      cached !== undefined &&
+      cached.source === sourceCanvas &&
+      cached.params === activeAlgoParams;
+    let effectCanvas = isFresh ? cached.canvas : null;
     if (!effectCanvas) {
       const srcData = sourceImageDataRef.current;
       if (!srcData) return null;
-      effectCanvas = renderMosaicCanvas(algorithm, srcData, activeAlgoParams);
-      setMosaic({
-        source: sourceCanvas,
-        algorithm,
-        params: activeAlgoParams,
-        canvas: effectCanvas,
-      });
+      const imageData = runMosaicAlgorithm(algorithm, srcData, activeAlgoParams);
+      const entry = writeImageDataToCache(algorithm, sourceCanvas, activeAlgoParams, imageData);
+      effectCanvas = entry.canvas;
+      setMosaic(entry);
     }
     const out = document.createElement("canvas");
     drawComposite(
@@ -683,6 +719,7 @@ export function App() {
             <CanvasWorkspace
               sourceCanvas={sourceCanvas}
               mosaicCanvas={mosaic?.canvas ?? null}
+              mosaicVersion={mosaic?.version ?? 0}
               maskCanvas={maskCanvas}
               maskVersion={maskVersion}
               applyMode={layer.applyMode}
@@ -1001,7 +1038,7 @@ export function App() {
                         key={meta.id}
                         chosen={active}
                         tabIndex={leftOpen ? 0 : -1}
-                        onClick={() => setAlgorithm(meta.id)}
+                        onClick={() => selectAlgorithm(meta.id)}
                         className="h-9"
                       >
                         <Icon
@@ -1101,7 +1138,7 @@ export function App() {
                       key={meta.id}
                       type="button"
                       tabIndex={rightOpen ? 0 : -1}
-                      onClick={() => setAlgorithm(meta.id)}
+                      onClick={() => selectAlgorithm(meta.id)}
                       className={cn(
                         "tactile-press h-7 rounded-[calc(var(--radius-control)-2px)] text-[11px] font-medium",
                         meta.id === algorithm
@@ -1160,7 +1197,7 @@ export function App() {
                       <button
                         key={meta.id}
                         type="button"
-                        onClick={() => setAlgorithm(meta.id)}
+                        onClick={() => selectAlgorithm(meta.id)}
                         className={cn(
                           "tactile-press flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-[12px] font-medium outline-none",
                           active

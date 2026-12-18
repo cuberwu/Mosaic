@@ -1,4 +1,4 @@
-import { getTextureTile } from "./textures";
+import { getTextureTile } from "./textures.ts";
 import type {
   BlurParams,
   FrostedParams,
@@ -7,7 +7,13 @@ import type {
   MosaicParamsMap,
   PatternParams,
   PixelateParams,
-} from "./types";
+} from "./types.ts";
+
+export interface TextureTileData {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
 
 function parseHexColor(hex: string): [number, number, number] {
   const clean = hex.replace("#", "").trim();
@@ -63,17 +69,17 @@ export function applyPixelate(src: ImageData, params: PixelateParams): ImageData
   const startX = ox === 0 ? 0 : ox - bw;
 
   for (let by = startY; by < height; by += bh) {
-    const y0 = Math.max(0, by);
-    const y1 = Math.min(height, by + bh);
+    const y0 = by < 0 ? 0 : by;
+    const y1 = by + bh > height ? height : by + bh;
     for (let bx = startX; bx < width; bx += bw) {
-      const x0 = Math.max(0, bx);
-      const x1 = Math.min(width, bx + bw);
+      const x0 = bx < 0 ? 0 : bx;
+      const x1 = bx + bw > width ? width : bx + bw;
 
       let sumR = 0;
       let sumG = 0;
       let sumB = 0;
       let sumA = 0;
-      let count = 0;
+      const count = (y1 - y0) * (x1 - x0);
 
       for (let y = y0; y < y1; y++) {
         let idx = (y * width + x0) * 4;
@@ -83,7 +89,6 @@ export function applyPixelate(src: ImageData, params: PixelateParams): ImageData
           sumG += data[idx + 1] * a;
           sumB += data[idx + 2] * a;
           sumA += a;
-          count++;
           idx += 4;
         }
       }
@@ -93,22 +98,35 @@ export function applyPixelate(src: ImageData, params: PixelateParams): ImageData
       const avgG = sumA > 0 ? Math.round(sumG / sumA) : 0;
       const avgB = sumA > 0 ? Math.round(sumB / sumA) : 0;
 
-      for (let y = y0; y < y1; y++) {
-        const isRowBorder = lineW > 0 && y - by < lineW;
-        let idx = (y * width + x0) * 4;
-        for (let x = x0; x < x1; x++) {
-          if (isRowBorder || (lineW > 0 && x - bx < lineW)) {
-            out[idx] = lr;
-            out[idx + 1] = lg;
-            out[idx + 2] = lb;
-            out[idx + 3] = 255;
-          } else {
+      if (lineW === 0) {
+        for (let y = y0; y < y1; y++) {
+          let idx = (y * width + x0) * 4;
+          for (let x = x0; x < x1; x++) {
             out[idx] = avgR;
             out[idx + 1] = avgG;
             out[idx + 2] = avgB;
             out[idx + 3] = avgA;
+            idx += 4;
           }
-          idx += 4;
+        }
+      } else {
+        for (let y = y0; y < y1; y++) {
+          const isRowBorder = y - by < lineW;
+          let idx = (y * width + x0) * 4;
+          for (let x = x0; x < x1; x++) {
+            if (isRowBorder || x - bx < lineW) {
+              out[idx] = lr;
+              out[idx + 1] = lg;
+              out[idx + 2] = lb;
+              out[idx + 3] = 255;
+            } else {
+              out[idx] = avgR;
+              out[idx + 1] = avgG;
+              out[idx + 2] = avgB;
+              out[idx + 3] = avgA;
+            }
+            idx += 4;
+          }
         }
       }
     }
@@ -150,63 +168,69 @@ export function applyGaussianBlur(src: ImageData, params: BlurParams): ImageData
   const current = new Uint8ClampedArray(data);
   const temp = new Float32Array(data.length);
 
+  // Resolve edges once per column, then walk contiguous pixels in both passes.
+  const coord = useMirror ? reflectCoord : clampCoord;
+  const offsets = new Int32Array(width + radius * 2);
+  for (let i = 0; i < offsets.length; i++) offsets[i] = coord(i - radius, width) * 4;
+  const stride = width * 4;
+  // Keep JS number precision until the same rounding points as direct convolution.
+  const row = new Float64Array(stride);
   for (let iter = 0; iter < iterations; iter++) {
-    // Horizontal pass
     for (let y = 0; y < height; y++) {
-      const rowOffset = y * width;
+      const start = y * stride;
       for (let x = 0; x < width; x++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        let a = 0;
-        for (let k = -radius; k <= radius; k++) {
-          const sx = useMirror
-            ? reflectCoord(x + k, width)
-            : clampCoord(x + k, width);
-          const idx = (rowOffset + sx) * 4;
-          // Premultiply before filtering so transparent pixels cannot darken edges.
-          const weight = kernel[k + radius] * current[idx + 3];
-          r += current[idx] * weight;
-          g += current[idx + 1] * weight;
-          b += current[idx + 2] * weight;
-          a += weight;
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let k = 0; k < kSize; k++) {
+          const i = start + offsets[x + k];
+          const w = kernel[k] * current[i + 3];
+          r += current[i] * w;
+          g += current[i + 1] * w;
+          b += current[i + 2] * w;
+          a += w;
         }
-        const outIdx = (rowOffset + x) * 4;
-        temp[outIdx] = r;
-        temp[outIdx + 1] = g;
-        temp[outIdx + 2] = b;
-        temp[outIdx + 3] = a;
+        const dst = start + x * 4;
+        temp[dst] = r;
+        temp[dst + 1] = g;
+        temp[dst + 2] = b;
+        temp[dst + 3] = a;
       }
     }
 
-    // Vertical pass
     for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        let a = 0;
-        for (let k = -radius; k <= radius; k++) {
-          const sy = useMirror
-            ? reflectCoord(y + k, height)
-            : clampCoord(y + k, height);
-          const idx = (sy * width + x) * 4;
-          const w = kernel[k + radius];
-          r += temp[idx] * w;
-          g += temp[idx + 1] * w;
-          b += temp[idx + 2] * w;
-          a += temp[idx + 3] * w;
-        }
-        const outIdx = (y * width + x) * 4;
-        current[outIdx] = a > 0 ? Math.round(r / a) : 0;
-        current[outIdx + 1] = a > 0 ? Math.round(g / a) : 0;
-        current[outIdx + 2] = a > 0 ? Math.round(b / a) : 0;
-        current[outIdx + 3] = Math.round(a);
+      row.fill(0);
+      for (let k = 0; k < kSize; k++) {
+        const start = coord(y + k - radius, height) * stride;
+        const w = kernel[k];
+        for (let i = 0; i < stride; i++) row[i] += temp[start + i] * w;
+      }
+      for (let i = 0; i < stride; i += 4) {
+        const dst = y * stride + i;
+        const a = row[i + 3];
+        current[dst] = a > 0 ? Math.round(row[i] / a) : 0;
+        current[dst + 1] = a > 0 ? Math.round(row[i + 1] / a) : 0;
+        current[dst + 2] = a > 0 ? Math.round(row[i + 2] / a) : 0;
+        current[dst + 3] = Math.round(a);
       }
     }
   }
 
   return new ImageData(current, width, height);
+}
+
+// Index every possible 16-bit angle, without quantizing the original sample.
+let frostAngles: { cos: Float64Array; sin: Float64Array } | undefined;
+function getFrostAngles() {
+  if (!frostAngles) {
+    const cos = new Float64Array(65536);
+    const sin = new Float64Array(65536);
+    for (let i = 0; i < cos.length; i++) {
+      const angle = (i / 65535) * Math.PI * 2;
+      cos[i] = Math.cos(angle);
+      sin[i] = Math.sin(angle);
+    }
+    frostAngles = { cos, sin };
+  }
+  return frostAngles;
 }
 
 /**
@@ -230,6 +254,7 @@ export function applyFrostedGlass(src: ImageData, params: FrostedParams): ImageD
   const radius = Math.max(1, params.radius);
   const seed = Math.round(params.seed);
   const isCircle = params.samplingShape === "circle";
+  const angles = isCircle ? getFrostAngles() : null;
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -240,11 +265,11 @@ export function applyFrostedGlass(src: ImageData, params: FrostedParams): ImageD
 
       let dx: number;
       let dy: number;
-      if (isCircle) {
-        const angle = u1 * Math.PI * 2;
+      if (angles) {
+        const index = h1 & 0xffff;
         const dist = Math.sqrt(u2) * radius;
-        dx = Math.round(Math.cos(angle) * dist);
-        dy = Math.round(Math.sin(angle) * dist);
+        dx = Math.round(angles.cos[index] * dist);
+        dy = Math.round(angles.sin[index] * dist);
       } else {
         dx = Math.round((u1 * 2 - 1) * radius);
         dy = Math.round((u2 * 2 - 1) * radius);
@@ -281,14 +306,14 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
 
   const SQRT3 = Math.sqrt(3);
 
-  // Map (key) -> dense integer index for accumulation
-  const idToIndex = new Map<number, number>();
-  let nextIdx = 0;
+  let numCells: number;
 
   if (params.shape === "triangle") {
     const cw = size;
     const ch = size * aspect;
     const cols = Math.ceil(width / cw) + 2;
+    numCells = cols * (Math.ceil(height / ch) + 1) * 2;
+    const diagonal = Math.hypot(1 / cw, 1 / ch);
 
     for (let y = 0; y < height; y++) {
       const gy = Math.floor(y / ch);
@@ -306,20 +331,15 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
 
         const tri = flipDiag ? (u > v ? 1 : 0) : (u + v > 1 ? 1 : 0);
         const key = (gy * cols + gx) * 2 + tri;
-        let idx = idToIndex.get(key);
-        if (idx === undefined) {
-          idx = nextIdx++;
-          idToIndex.set(key, idx);
-        }
         const pIdx = y * width + x;
-        cellIds[pIdx] = idx;
+        cellIds[pIdx] = key;
 
         if (groutMask) {
           const dxEdge = Math.min(u, 1 - u) * cw;
           const dyEdge = Math.min(v, 1 - v) * ch;
           const diagDist = flipDiag
-            ? Math.abs(u - v) / Math.hypot(1 / cw, 1 / ch)
-            : Math.abs(u + v - 1) / Math.hypot(1 / cw, 1 / ch);
+            ? Math.abs(u - v) / diagonal
+            : Math.abs(u + v - 1) / diagonal;
           if (Math.min(dxEdge, dyEdge, diagDist) < groutHalf) {
             groutMask[pIdx] = 1;
           }
@@ -330,6 +350,10 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
     // Hexagon analytical nearest-center mapping
     const flatTop = params.hexOrientation === "flat-top";
     const r = size;
+    // The nearest-center search visits one extra row/column on each side.
+    const cols = Math.ceil(width / ((flatTop ? 1.5 : SQRT3) * r)) + 4;
+    const rows = Math.ceil(height / aspect / ((flatTop ? SQRT3 : 1.5) * r)) + 4;
+    numCells = cols * rows;
 
     for (let y = 0; y < height; y++) {
       const py = y / aspect;
@@ -354,7 +378,7 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
               if (dSq < bestDistSq) {
                 secondDistSq = bestDistSq;
                 bestDistSq = dSq;
-                bestKey = (row + 4096) * 16384 + (q + 4096);
+                bestKey = (row + 1) * cols + q + 1;
               } else if (dSq < secondDistSq) {
                 secondDistSq = dSq;
               }
@@ -376,7 +400,7 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
               if (dSq < bestDistSq) {
                 secondDistSq = bestDistSq;
                 bestDistSq = dSq;
-                bestKey = (row + 4096) * 16384 + (col + 4096);
+                bestKey = (row + 1) * cols + col + 1;
               } else if (dSq < secondDistSq) {
                 secondDistSq = dSq;
               }
@@ -384,13 +408,8 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
           }
         }
 
-        let idx = idToIndex.get(bestKey);
-        if (idx === undefined) {
-          idx = nextIdx++;
-          idToIndex.set(bestKey, idx);
-        }
         const pIdx = y * width + x;
-        cellIds[pIdx] = idx;
+        cellIds[pIdx] = bestKey;
 
         if (groutMask && secondDistSq < Infinity) {
           const edgeDist = (Math.sqrt(secondDistSq) - Math.sqrt(bestDistSq)) * 0.5;
@@ -403,11 +422,11 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
   }
 
   // Pass 1: accumulate sums per cell
-  const sumR = new Float64Array(nextIdx);
-  const sumG = new Float64Array(nextIdx);
-  const sumB = new Float64Array(nextIdx);
-  const sumA = new Float64Array(nextIdx);
-  const counts = new Int32Array(nextIdx);
+  const sumR = new Float64Array(numCells);
+  const sumG = new Float64Array(numCells);
+  const sumB = new Float64Array(numCells);
+  const sumA = new Float64Array(numCells);
+  const counts = new Int32Array(numCells);
 
   for (let i = 0; i < total; i++) {
     const cid = cellIds[i];
@@ -420,12 +439,12 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
     counts[cid]++;
   }
 
-  const avgR = new Uint8Array(nextIdx);
-  const avgG = new Uint8Array(nextIdx);
-  const avgB = new Uint8Array(nextIdx);
-  const avgA = new Uint8Array(nextIdx);
+  const avgR = new Uint8Array(numCells);
+  const avgG = new Uint8Array(numCells);
+  const avgB = new Uint8Array(numCells);
+  const avgA = new Uint8Array(numCells);
 
-  for (let c = 0; c < nextIdx; c++) {
+  for (let c = 0; c < numCells; c++) {
     const aSum = sumA[c];
     avgA[c] = counts[c] > 0 ? Math.round(aSum / counts[c]) : 0;
     if (aSum > 0) {
@@ -456,19 +475,16 @@ export function applyGeometricMosaic(src: ImageData, params: GeometricParams): I
   return new ImageData(out, width, height);
 }
 
-function blendOverlayChannel(base: number, top: number): number {
-  const b = base / 255;
-  const t = top / 255;
-  const res = b < 0.5 ? 2 * b * t : 1 - 2 * (1 - b) * (1 - t);
-  return Math.round(res * 255);
-}
-
 /**
  * 5. 图案纹理马赛克 — 无缝纹理平铺 + 混合模式
  */
-export function applyPatternMosaic(src: ImageData, params: PatternParams): ImageData {
+export function applyPatternMosaic(
+  src: ImageData,
+  params: PatternParams,
+  tileOverride?: TextureTileData,
+): ImageData {
   const { width, height, data } = src;
-  const tile = getTextureTile(params.textureId);
+  const tile = tileOverride ?? getTextureTile(params.textureId);
   const tw = tile.width;
   const th = tile.height;
   const tData = tile.data;
@@ -491,23 +507,77 @@ export function applyPatternMosaic(src: ImageData, params: PatternParams): Image
   const out = new Uint8ClampedArray(data.length);
   const invScale = 1 / Math.max(0.2, params.scale);
   const rad = (params.rotation * Math.PI) / 180;
+  const noRotation = params.rotation === 0;
   const cosA = Math.cos(rad);
   const sinA = Math.sin(rad);
   const ox = params.offsetX;
   const oy = params.offsetY;
   const mode = params.blendMode;
+  const inv255 = 1 / 255;
+
+  if (noRotation) {
+    // Fast path when rotation === 0 (default): precompute tx lookup per x
+    const txRow = new Int32Array(width);
+    for (let x = 0; x < width; x++) {
+      txRow[x] = ((Math.floor((x - ox) * invScale) % tw) + tw) % tw;
+    }
+
+    for (let y = 0; y < height; y++) {
+      const ty = ((Math.floor((y - oy) * invScale) % th) + th) % th;
+      const tRowOffset = ty * tw;
+      const pRow = y * width * 4;
+
+      if (mode === "normal") {
+        for (let x = 0; x < width; x++) {
+          const tIdx = (tRowOffset + txRow[x]) * 4;
+          const pIdx = pRow + x * 4;
+          out[pIdx] = tData[tIdx];
+          out[pIdx + 1] = tData[tIdx + 1];
+          out[pIdx + 2] = tData[tIdx + 2];
+          out[pIdx + 3] = data[pIdx + 3];
+        }
+      } else if (mode === "multiply") {
+        for (let x = 0; x < width; x++) {
+          const tIdx = (tRowOffset + txRow[x]) * 4;
+          const pIdx = pRow + x * 4;
+          out[pIdx] = (baseData[pIdx] * tData[tIdx] * inv255 + 0.5) | 0;
+          out[pIdx + 1] = (baseData[pIdx + 1] * tData[tIdx + 1] * inv255 + 0.5) | 0;
+          out[pIdx + 2] = (baseData[pIdx + 2] * tData[tIdx + 2] * inv255 + 0.5) | 0;
+          out[pIdx + 3] = data[pIdx + 3];
+        }
+      } else {
+        for (let x = 0; x < width; x++) {
+          const tIdx = (tRowOffset + txRow[x]) * 4;
+          const pIdx = pRow + x * 4;
+          for (let c = 0; c < 3; c++) {
+            const b = baseData[pIdx + c] * inv255;
+            const t = tData[tIdx + c] * inv255;
+            const res = b < 0.5 ? 2 * b * t : 1 - 2 * (1 - b) * (1 - t);
+            out[pIdx + c] = (res * 255 + 0.5) | 0;
+          }
+          out[pIdx + 3] = data[pIdx + 3];
+        }
+      }
+    }
+
+    return new ImageData(out, width, height);
+  }
 
   for (let y = 0; y < height; y++) {
+    const ry = (y - oy) * invScale;
+    const rySin = ry * sinA;
+    const ryCos = ry * cosA;
+    const pRow = y * width * 4;
+
     for (let x = 0; x < width; x++) {
       const rx = (x - ox) * invScale;
-      const ry = (y - oy) * invScale;
-      const ux = rx * cosA + ry * sinA;
-      const uy = -rx * sinA + ry * cosA;
+      const ux = rx * cosA + rySin;
+      const uy = -rx * sinA + ryCos;
 
       const tx = ((Math.floor(ux) % tw) + tw) % tw;
       const ty = ((Math.floor(uy) % th) + th) % th;
       const tIdx = (ty * tw + tx) * 4;
-      const pIdx = (y * width + x) * 4;
+      const pIdx = pRow + x * 4;
 
       const tr = tData[tIdx];
       const tg = tData[tIdx + 1];
@@ -519,14 +589,17 @@ export function applyPatternMosaic(src: ImageData, params: PatternParams): Image
         out[pIdx + 2] = tb;
         out[pIdx + 3] = data[pIdx + 3];
       } else if (mode === "multiply") {
-        out[pIdx] = Math.round((baseData[pIdx] * tr) / 255);
-        out[pIdx + 1] = Math.round((baseData[pIdx + 1] * tg) / 255);
-        out[pIdx + 2] = Math.round((baseData[pIdx + 2] * tb) / 255);
+        out[pIdx] = (baseData[pIdx] * tr * inv255 + 0.5) | 0;
+        out[pIdx + 1] = (baseData[pIdx + 1] * tg * inv255 + 0.5) | 0;
+        out[pIdx + 2] = (baseData[pIdx + 2] * tb * inv255 + 0.5) | 0;
         out[pIdx + 3] = data[pIdx + 3];
       } else {
-        out[pIdx] = blendOverlayChannel(baseData[pIdx], tr);
-        out[pIdx + 1] = blendOverlayChannel(baseData[pIdx + 1], tg);
-        out[pIdx + 2] = blendOverlayChannel(baseData[pIdx + 2], tb);
+        for (let c = 0; c < 3; c++) {
+          const b = baseData[pIdx + c] * inv255;
+          const t = tData[tIdx + c] * inv255;
+          const res = b < 0.5 ? 2 * b * t : 1 - 2 * (1 - b) * (1 - t);
+          out[pIdx + c] = (res * 255 + 0.5) | 0;
+        }
         out[pIdx + 3] = data[pIdx + 3];
       }
     }
@@ -539,6 +612,7 @@ export function runMosaicAlgorithm<K extends MosaicAlgorithmId>(
   algorithm: K,
   src: ImageData,
   params: MosaicParamsMap[K],
+  tileOverride?: TextureTileData,
 ): ImageData {
   switch (algorithm) {
     case "pixelate":
@@ -550,6 +624,6 @@ export function runMosaicAlgorithm<K extends MosaicAlgorithmId>(
     case "geometric":
       return applyGeometricMosaic(src, params as GeometricParams);
     case "pattern":
-      return applyPatternMosaic(src, params as PatternParams);
+      return applyPatternMosaic(src, params as PatternParams, tileOverride);
   }
 }

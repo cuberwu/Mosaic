@@ -25,6 +25,7 @@ interface PinchState {
 interface CanvasWorkspaceProps {
   sourceCanvas: HTMLCanvasElement | null;
   mosaicCanvas: HTMLCanvasElement | null;
+  mosaicVersion: number;
   maskCanvas: HTMLCanvasElement | null;
   maskVersion: number;
   applyMode: ApplyMode;
@@ -64,6 +65,7 @@ function snapAngleIfClose(
 export function CanvasWorkspace({
   sourceCanvas,
   mosaicCanvas,
+  mosaicVersion,
   maskCanvas,
   maskVersion,
   applyMode,
@@ -337,9 +339,9 @@ export function CanvasWorkspace({
     }
   }, [sourceCanvas]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     renderComposite();
-  }, [renderComposite, maskVersion]);
+  }, [renderComposite, maskVersion, mosaicVersion]);
 
   const clientToImage = (clientX: number, clientY: number, clamp = true) => {
     const canvas = displayCanvasRef.current;
